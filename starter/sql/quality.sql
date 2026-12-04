@@ -1,27 +1,37 @@
 -- Q01
 SELECT e.unit_id FROM scope e
 LEFT JOIN ledger l USING (order_id, source_seq)
--- TODO CP1: select failures against the payment ledger, including missing matches.
-WHERE FALSE
+WHERE l.order_id IS NULL
+   OR e.amount_vnd IS DISTINCT FROM l.amount_vnd;
+
 -- Q02
 SELECT e.unit_id FROM scope e
 LEFT JOIN status_snapshot s USING (order_id, cutoff_utc)
--- TODO CP1: select failures against the snapshot at the same cutoff.
-WHERE FALSE
+WHERE s.order_id IS NULL
+   OR e.status IS DISTINCT FROM s.status;
+
 -- Q03
 SELECT unit_id FROM scope
--- TODO CP1: identify missing or blank customer identifiers.
-WHERE FALSE
+WHERE customer_id IS NULL
+   OR TRIM(CAST(customer_id AS VARCHAR)) = '';
+
 -- Q04
 SELECT unit_id FROM scope
--- TODO CP1: check the original amount type and the business value domains.
-WHERE FALSE
+WHERE amount_vnd IS NULL
+   OR typeof(amount_vnd) NOT IN ('INTEGER', 'BIGINT', 'HUGEINT', 'DOUBLE', 'DECIMAL')
+   OR TRY_CAST(amount_vnd AS DOUBLE) <= 0
+   OR currency IS NULL
+   OR UPPER(currency) NOT IN ('VND', 'USD')
+   OR status IS NULL
+   OR LOWER(status) NOT IN ('created', 'paid', 'pending', 'completed', 'shipped', 'delivered', 'cancelled', 'refunded');
+
 -- Q05
 SELECT unit_id FROM scope
 GROUP BY order_id, source_seq, unit_id
--- TODO CP1: identify duplicate source keys.
-HAVING FALSE
+HAVING COUNT(*) > 1;
+
 -- Q06
 SELECT unit_id FROM scope
--- TODO CP1: check elapsed time between event and receipt.
-WHERE FALSE
+WHERE ingest_ts IS NULL
+   OR event_at IS NULL
+   OR EXTRACT(EPOCH FROM (ingest_ts - event_at)) > 300;
