@@ -57,13 +57,12 @@ def summarize_rule(rule: RuleSpec, eligible_count: int, bad_ids: list[str]) -> R
             action="PASS",
         )
 
-    outcome = "WARN" if rule.severity == "WARN" else "FAIL"
     return RuleResult(
         rule_id=rule_id,
         eligible_count=eligible_count,
         bad_ids=unique_bad_ids,
         pass_rate=pass_rate,
-        outcome=outcome,
+        outcome="FAIL",
         severity=rule.severity,
         action=rule.action,
     )

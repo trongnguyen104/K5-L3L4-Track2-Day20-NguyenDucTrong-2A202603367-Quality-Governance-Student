@@ -18,13 +18,12 @@ WHERE customer_id IS NULL
 -- Q04
 SELECT unit_id FROM scope
 WHERE amount_vnd IS NULL
-   OR typeof(amount_vnd) NOT IN ('INTEGER', 'BIGINT', 'HUGEINT', 'DOUBLE', 'DECIMAL')
-   OR TRY_CAST(amount_vnd AS DOUBLE) <= 0
-   OR currency IS NULL
-   OR UPPER(currency) NOT IN ('VND', 'USD')
+OR typeof(amount_vnd) NOT IN ('INTEGER', 'BIGINT', 'HUGEINT')
+   OR CAST(amount_vnd AS BIGINT) <= 0
+   OR currency IS DISTINCT FROM 'VND'
    OR status IS NULL
-   OR LOWER(status) NOT IN ('created', 'paid', 'pending', 'completed', 'shipped', 'delivered', 'cancelled', 'refunded');
-
+   OR status NOT IN ('pending', 'paid', 'cancelled', 'refunded');
+   
 -- Q05
 SELECT unit_id FROM scope
 GROUP BY order_id, source_seq, unit_id
