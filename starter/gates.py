@@ -26,9 +26,27 @@ def validate_envelope(raw: object) -> str | None:
     source = raw.get("source")
     if not isinstance(source, dict):
         return "MISSING_SOURCE"
-    # parse_utc(value) báo ValueError khi mốc không phải ISO 8601 UTC có Z.
-    raise NotImplementedError("TODO CP2: validate_envelope")
-
+    # 4. EMPTY_ORDER_ID: kiểm tra order_id trong after
+    order_id = after.get("order_id")
+    if not isinstance(order_id, str) or not order_id.strip():
+        return "EMPTY_ORDER_ID"
+    # 5. BAD_SOURCE_SEQ: số nguyên dương/không âm, loại trừ bool (vì bool kế thừa int trong Python)
+    source_seq = source.get("source_seq") if "source_seq" in source else after.get("source_seq")
+    if isinstance(source_seq, bool) or not isinstance(source_seq, int) or source_seq < 0:
+        return "BAD_SOURCE_SEQ"
+    # 6. BAD_TIMESTAMP: kiểm tra cả event_at (trong after) và ingest_ts (ở root) qua parse_utc
+    for ts_val in (after.get("event_at"), raw.get("ingest_ts")):
+        if not isinstance(ts_val, str):
+            return "BAD_TIMESTAMP"
+        try:
+            parse_utc(ts_val)
+        except ValueError:
+            return "BAD_TIMESTAMP"
+    # 7. BAD_INGEST_ID: kiểm tra ingest_id không rỗng
+    ingest_id = raw.get("ingest_id") if "ingest_id" in raw else after.get("ingest_id")
+    if not isinstance(ingest_id, str) or not ingest_id.strip():
+        return "BAD_INGEST_ID"
+    return None
 
 def deduplicate(events: list[Event]) -> DedupResult:
     """Nhận các lần nhận Event đã qua cổng Bronze.
@@ -38,8 +56,35 @@ def deduplicate(events: list[Event]) -> DedupResult:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch4 s32–s44.
     """
-    raise NotImplementedError("TODO CP2: deduplicate")
+    kept: list[Event] = []
+    replayed_ids: list[str] = []
+    quarantined_ids: list[str] = []
 
+    groups = group_by_key(events)
+    iterable_groups = groups.values() if isinstance(groups, dict) else groups
+
+    for group in iterable_groups:
+        if not group:
+            continue
+
+        # Kiểm tra tính đồng nhất payload trong cùng khóa (order_id, source_seq)
+        payloads = {ev.payload for ev in group}
+        if len(payloads) > 1:
+            # Xung đột payload -> cách ly toàn bộ nhóm
+            for ev in group:
+                quarantined_ids.append(ev.ingest_id)
+        else:
+            # Cùng payload -> chọn đại diện nhỏ nhất theo (ingest_ts, ingest_id)
+            ordered = sorted(group, key=lambda e: (e.ingest_ts, e.ingest_id))
+            kept.append(ordered[0])
+            for dup in ordered[1:]:
+                replayed_ids.append(dup.ingest_id)
+
+    return DedupResult(
+        kept=kept,
+        replayed_ids=sorted(replayed_ids),
+        quarantined_ids=sorted(quarantined_ids),
+    )
 
 def reconcile(con: DuckDBPyConnection, candidate_id: str, cutoff: datetime) -> GateResult:
     """Nhận kết nối có dữ liệu Silver và Gold, ID ứng viên và cutoff UTC.
@@ -52,4 +97,36 @@ def reconcile(con: DuckDBPyConnection, candidate_id: str, cutoff: datetime) -> G
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch4 s32–s44.
     """
-    raise NotImplementedError("TODO CP2: reconcile")
+    upstream_hold, silver_count, group_diffs = compare_groups(con, candidate_id, cutoff)
+    order_diffs = compare_orders(con, candidate_id, cutoff)
+
+    if upstream_hold:
+        return GateResult(
+            decision="HOLD",
+            reason="UPSTREAM_HOLD",
+            group_diffs=group_diffs,
+            order_diffs=order_diffs,
+        )
+
+    if silver_count == 0:
+        return GateResult(
+            decision="HOLD",
+            reason="EMPTY_SILVER",
+            group_diffs=group_diffs,
+            order_diffs=order_diffs,
+        )
+
+    if group_diffs or order_diffs:
+        return GateResult(
+            decision="HOLD",
+            reason="GROUP_MISMATCH",
+            group_diffs=group_diffs,
+            order_diffs=order_diffs,
+        )
+
+    return GateResult(
+        decision="PUBLISH",
+        reason="RECONCILED",
+        group_diffs=[],
+        order_diffs=[],
+    )
