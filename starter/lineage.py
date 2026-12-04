@@ -34,8 +34,15 @@ def build_run_event(context: RunContext, event_type: str, inputs: list[DatasetRe
     if event_type not in {"START", "COMPLETE", "FAIL"}:
         raise ValueError("Loại sự kiện lineage chưa được hỗ trợ")
     sources = [dataset(ref) for ref in sorted(inputs)]
-    raise NotImplementedError("TODO CP4: build_run_event")
+    if event_type in {"START", "FAIL"}:
+        targets = []
+    else:
+        targets = [
+            dataset(ref, column_lineage_facet(ref, column_edges))
+            for ref in sorted(outputs)
+        ]
 
+    return to_wire(context, event_type, sources, targets)
 
 def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
                  expected_edges: set[ColumnEdge]) -> ImpactResult:
@@ -50,4 +57,63 @@ def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch5 s45–s58, Ch7 s75–s77 và s96.
     """
-    raise NotImplementedError("TODO CP4: trace_impact")
+    # 1. Xác định các run hợp lệ thuộc run_ids và có sự kiện COMPLETE
+    completed_runs: set[str] = set()
+    for ev in events:
+        run_id = (ev.get("run") or {}).get("runId")
+        if run_id in run_ids and ev.get("eventType") == "COMPLETE":
+            completed_runs.add(run_id)
+
+    # 2. Thu thập các cạnh quan sát được từ sự kiện COMPLETE của các run đã hoàn thành
+    observed_set: set[ColumnEdge] = set()
+    for ev in events:
+        run_id = (ev.get("run") or {}).get("runId")
+        if run_id not in completed_runs or ev.get("eventType") != "COMPLETE":
+            continue
+
+        for out in ev.get("outputs") or []:
+            out_ns = out.get("namespace", "")
+            out_name = out.get("name", "")
+            col_facet = (out.get("facets") or {}).get("columnLineage") or {}
+            fields = col_facet.get("fields") or {}
+
+            for target_field, field_info in fields.items():
+                target_ref = ColumnRef(out_ns, out_name, target_field)
+                for inp in field_info.get("inputFields") or []:
+                    source_ref = ColumnRef(
+                        inp.get("namespace", ""),
+                        inp.get("name", ""),
+                        inp.get("field", ""),
+                    )
+                    observed_set.add(ColumnEdge(source_ref, target_ref))
+
+    observed_edges = sorted(observed_set)
+
+    # 3. Tính độ phủ so với expected_edges
+    matched_expected = observed_set & expected_edges
+    coverage = f"{len(matched_expected)}/{len(expected_edges)}"
+
+    # 4. Duyệt đồ thị quan sát (CONFIRMED) và đồ thị hợp nhất cả cạnh kỳ vọng bị thiếu (POSSIBLE)
+    confirmed_reach = reachable(origin, observed_set)
+    union_reach = reachable(origin, observed_set | expected_edges)
+
+    impacts: dict[str, str] = {}
+    paths: dict[str, list[ColumnRef]] = {}
+
+    for node in sorted(union_reach.keys()):
+        if node == origin:
+            continue
+        key = f"{node.name}/{node.field}"
+        if node in confirmed_reach:
+            impacts[key] = "CONFIRMED_IMPACT"
+            paths[key] = confirmed_reach[node]
+        else:
+            impacts[key] = "POSSIBLE_IMPACT"
+            paths[key] = union_reach[node]
+
+    return ImpactResult(
+        coverage=coverage,
+        observed_edges=observed_edges,
+        impacts=impacts,
+        paths=paths,
+    )
